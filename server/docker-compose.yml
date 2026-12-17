@@ -1,0 +1,32 @@
+name: talk-back-server
+
+services:
+  asterisk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: talk-back/asterisk:20
+    container_name: talk-back-asterisk
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # WebSocket over TLS (SIP signalling for WebRTC clients)
+      - "${WSS_PORT:-8089}:8089/tcp"
+      # RTP / SRTP media. The range must match RTP_START / RTP_END in .env
+      - "${RTP_START:-10000}-${RTP_END:-10099}:${RTP_START:-10000}-${RTP_END:-10099}/udp"
+    volumes:
+      # Extension list (extension,role,password). Edited by you, read at start-up.
+      - ./config/users.csv:/config/users.csv:ro
+      # TLS certificate for WSS. A self-signed one is generated if empty.
+      - ./certs:/etc/asterisk/keys
+      # Asterisk logs
+      - asterisk-logs:/var/log/asterisk
+    healthcheck:
+      test: ["CMD", "asterisk", "-rx", "core show uptime"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  asterisk-logs:

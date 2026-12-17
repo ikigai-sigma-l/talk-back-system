@@ -1,0 +1,6 @@
+# extension,role,password,display name
+# role: central (主控端) | receiver (收話端)
+# password: at least 8 characters
+1001,central,ChangeMe-Central-1001,Central 1
+2001,receiver,ChangeMe-Receiver-2001,Receiver 1
+2002,receiver,ChangeMe-Receiver-2002,Receiver 2
