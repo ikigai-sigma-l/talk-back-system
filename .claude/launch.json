@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "central",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "central",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
+      "env": {
+        "CENTRAL_HTTP": "1"
+      },
+      "port": 5173
+    }
+  ]
+}

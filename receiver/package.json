@@ -1,0 +1,21 @@
+{
+  "name": "talk-back-receiver",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Talk-back 收話端（Electron）：自動連線、自動接聽，無法撥出或掛斷",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "sip.js": "^0.21.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "^45.8.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

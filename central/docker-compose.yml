@@ -1,0 +1,16 @@
+name: talk-back-central
+
+services:
+  central:
+    build: .
+    image: talk-back/central:latest
+    container_name: talk-back-central
+    restart: unless-stopped
+    environment:
+      # Name or IP in the self-signed certificate (ignored if ./certs has one)
+      SERVER_NAME: ${SERVER_NAME:-localhost}
+    ports:
+      - "${HTTPS_PORT:-8443}:443/tcp"
+    volumes:
+      - ./public/config.json:/usr/share/nginx/html/config.json:ro
+      - ./certs:/etc/nginx/certs

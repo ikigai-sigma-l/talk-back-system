@@ -1,0 +1,190 @@
+# Talk-back 收話端（Electron）
+
+收話端開啟後會自動連線並註冊到服務端，然後等待主控端來電：
+
+- 來電立即接通：沒有鈴聲，也無法拒絕。
+- 不能撥號，也不能掛斷，通話一律由主控端結束。
+- 斷線、伺服器重啟或電腦休眠醒來後，會自動重新連線並重新註冊。
+
+這個目錄有兩部分：
+
+| 部分 | 位置 | 說明 |
+|---|---|---|
+| **intercom 模組** | `src/intercom/` | 可移植的核心，之後會搬進其他 Electron 程式 |
+| **示範宿主 app** | `src/app/` | 一個空白視窗加上 intercom 模組，也就是目前的收話端 |
+
+## 架構
+
+```
+receiver/
+├── config.example.json        # 複製成 config.json 後修改
+├── scripts/build.mjs          # esbuild：產生 dist/
+└── src/
+    ├── intercom/              # ← 可移植模組，整個資料夾複製過去即可
+    │   ├── index.ts           # 主程序 API：createIntercom()（宿主唯一需要 import 的檔案）
+    │   ├── shared.ts          # 型別、IPC 頻道名稱、設定驗證（不依賴 Electron）
+    │   ├── preload.ts         # 引擎視窗的 preload（只開放幾個呼叫）
+    │   └── engine/
+    │       ├── engine.html    # 引擎頁面
+    │       ├── engine.ts      # 引擎進入點：把 phone 接到 IPC
+    │       └── phone.ts       # SIP.js 自動接聽邏輯（純瀏覽器程式碼，不依賴 Electron）
+    └── app/                   # 示範宿主
+        ├── main.ts            # 空白視窗、單一實例、結束前取消註冊
+        ├── config.ts          # 讀取 config.json
+        └── index.html         # 空白頁
+```
+
+SIP 和 WebRTC 必須在 Chromium 裡執行，所以 intercom 模組會自己開一個**隱藏視窗**作為通話引擎。宿主程式只要在主程序呼叫 `createIntercom()`，不需要修改自己的視窗、preload 或頁面。
+
+這樣設計是為了不干擾宿主程式：
+
+- **獨立的 session partition**（預設 `persist:talkback-intercom`）：麥克風權限、憑證例外和 Cookie 都只作用在引擎視窗，不會改到宿主的 default session。
+- **IPC 走 `webContents.ipc`**：只在引擎視窗自己的 webContents 上註冊，不使用全域的 `ipcMain`，頻道名稱不會和宿主衝突。
+- **引擎視窗的安全設定**：sandbox、contextIsolation，preload 只開放 5 個呼叫，並禁止開新視窗和跳轉頁面。
+- **自動復原**：引擎 renderer 當掉或被關閉時，2 秒後自動重建。
+- **`phone.ts` 不依賴 Electron**：同一份程式碼也可以在一般網頁裡測試或重用。
+
+```
+宿主主程序 ──createIntercom()──▶ Intercom（index.ts）
+                                     │ webContents.ipc（init / status / log / stop）
+                                     ▼
+                     隱藏視窗：preload.ts ─▶ engine.ts ─▶ phone.ts（SIP.js）
+                                                              │ WSS + WebRTC
+                                                              ▼
+                                                    Asterisk（server/）
+```
+
+## 設定
+
+```bash
+cp config.example.json config.json
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `server` | Asterisk WebSocket，例如 `wss://192.168.1.100:8089/ws` |
+| `domain` | SIP 網域，可省略（預設為 `server` 的主機名稱） |
+| `extension` / `password` | `server/config/users.csv` 中角色為 `receiver` 的分機和密碼 |
+| `iceServers` | WebRTC ICE 伺服器，區網內通常留空 |
+| `audio.inputDeviceId` / `audio.outputDeviceId` | 指定麥克風或喇叭（`enumerateDevices` 的 deviceId），可省略 |
+| `tls.trustedFingerprints` | 要信任的伺服器憑證指紋（見下方「憑證」） |
+| `tls.allowInvalidCertificate` | 接受伺服器的任何憑證，**只限測試** |
+
+示範 app 依下列順序尋找設定檔，使用第一個找到的：
+
+1. 環境變數 `RECEIVER_CONFIG` 指定的路徑（有設定時只看這一個）
+2. `<userData>/config.json`（macOS 為 `~/Library/Application Support/talk-back-receiver/config.json`）
+3. app 目錄下的 `config.json`（開發時就是 `receiver/config.json`）
+
+`config.json` 含有密碼，已列在 `.gitignore`，不要 commit。
+
+## 開發與執行
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+視窗是空白的，標題列會顯示狀態，例如「收話端 2001 — 待命」或「收話端 2001 — 通話中（1001）」。連線紀錄會輸出到終端機。
+
+| 環境變數 | 用途 |
+|---|---|
+| `RECEIVER_CONFIG=/path/config.json` | 指定設定檔 |
+| `RECEIVER_TEST_TONE=1` | 用 440 Hz 測試音取代麥克風，適合沒有麥克風或還沒授權時測試 |
+| `RECEIVER_DEBUG=1` | 顯示引擎視窗並開啟 DevTools |
+
+其他指令：
+
+- `npm run typecheck`：型別檢查
+- `npm run build`：只建置到 `dist/`
+
+### 關閉行為
+
+- **通話中按視窗的關閉按鈕**：會被擋下，因為收話端不能掛斷。
+- **用 Cmd+Q 結束程式或系統關機**：仍然可以結束。結束前會先離開通話並取消註冊，主控端會立刻看到這台離線。
+
+## 憑證
+
+Asterisk 預設使用自簽憑證，Electron 不會信任它，連線會失敗。日誌會顯示：
+
+```
+[intercom] 伺服器憑證未受信任（net::ERR_CERT_AUTHORITY_INVALID）。若確認是自己的伺服器，把指紋加入 tls.trustedFingerprints：sha256/AbCd…=
+```
+
+有兩種處理方式：
+
+- **建議**：確認是自己的伺服器後，把這個指紋加到 `tls.trustedFingerprints`。只有 `server` 這個主機、而且指紋相符的憑證會被接受；換憑證後要更新指紋。
+- 改用受系統信任的憑證，例如內部 CA。這種情況不需要任何設定。
+
+`allowInvalidCertificate: true` 會接受該主機的任何憑證，只在測試時使用。
+
+## 移植到其他 Electron 專案
+
+1. 把 `src/intercom/` 整個複製到新專案，並安裝 `sip.js`：
+
+   ```bash
+   npm install sip.js
+   ```
+
+2. 建置時除了宿主自己的主程序，還要另外產生 3 個檔案，放在同一個資料夾。設定可參考 `scripts/build.mjs`：
+
+   | 產出 | 來源 | esbuild 設定 |
+   |---|---|---|
+   | `preload.js` | `intercom/preload.ts` | `platform: node`、`format: cjs`、`external: ["electron"]` |
+   | `engine.js` | `intercom/engine/engine.ts` | `platform: browser`、`format: iife` |
+   | `engine.html` | `intercom/engine/engine.html` | 直接複製 |
+
+   預設會在「含有 `index.ts` 的主程序 bundle」旁邊的 `intercom/` 資料夾找這些檔案。放在別處時，用 `assetsDir` 指定。
+
+3. 在主程序啟動：
+
+   ```ts
+   import { app } from "electron";
+   import { createIntercom, parseIntercomConfig } from "./intercom";
+
+   const intercom = createIntercom({
+     config: parseIntercomConfig(rawConfig), // 或自行組出 IntercomConfig
+     tls: { trustedFingerprints: ["sha256/…"] },
+     // assetsDir: path.join(__dirname, "intercom"),
+   });
+
+   intercom.on("status", (s) => {
+     // s.connection: "stopped" | "connecting" | "registered" | "reconnecting"
+     // s.call: { remote, remoteName?, since } | null
+     // s.error: 最近一次連線錯誤
+   });
+
+   await intercom.start();
+
+   // 結束程式前先取消註冊
+   let stopped = false;
+   app.on("before-quit", (e) => {
+     if (stopped) return;
+     e.preventDefault();
+     void intercom.stop().finally(() => {
+       stopped = true;
+       app.quit();
+     });
+   });
+   ```
+
+### 移植時要注意
+
+- **`window-all-closed` 不會觸發**：引擎視窗是隱藏的，不算關閉。如果宿主原本靠這個事件結束程式，要改成在主視窗 `closed` 時自行呼叫 `app.quit()`。
+- **一個 partition 只能有一個 Intercom**：要同時跑多個分機，請給每個 Intercom 不同的 `partition`。
+- **不要讓同一個分機開兩份程式**：伺服器設定是每個分機只保留最後一個註冊，兩份程式會互相搶註冊。示範 app 用 `app.requestSingleInstanceLock()` 避免這個問題。
+- **macOS 打包**：
+  - `Info.plist` 要加上 `NSMicrophoneUsageDescription`。
+  - 啟用 hardened runtime 時，要加上 `com.apple.security.device.audio-input` entitlement。
+  - `start()` 會呼叫 `systemPreferences.askForMediaAccess("microphone")`，第一次執行時需要有人按「允許」。之後就能無人值守。
+- **休眠**：通話期間模組會用 `powerSaveBlocker` 阻止 app 被暫停。如果收話端平時也不能休眠，請由宿主自行設定電源管理。
+- **logger**：預設輸出到 console。可以傳入 `logger: { debug, info, warn, error }` 接到宿主的 log 系統。
+
+## 尚未包含
+
+- 打包和安裝檔（electron-builder 或 electron-forge）
+- 開機自動啟動（`app.setLoginItemSettings`）
+- 尚未在真的 Asterisk 和真的麥克風上測試

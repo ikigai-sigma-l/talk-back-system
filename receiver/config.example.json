@@ -1,0 +1,12 @@
+{
+  "server": "wss://192.168.1.100:8089/ws",
+  "domain": "192.168.1.100",
+  "extension": "2001",
+  "password": "ChangeMe-Receiver-2001",
+  "iceServers": [],
+  "audio": {},
+  "tls": {
+    "trustedFingerprints": [],
+    "allowInvalidCertificate": false
+  }
+}

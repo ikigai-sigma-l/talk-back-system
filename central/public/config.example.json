@@ -1,0 +1,9 @@
+{
+  "server": "wss://192.168.1.100:8089/ws",
+  "domain": "192.168.1.100",
+  "iceServers": [],
+  "receivers": [
+    { "extension": "2001", "name": "Receiver 1" },
+    { "extension": "2002", "name": "Receiver 2" }
+  ]
+}

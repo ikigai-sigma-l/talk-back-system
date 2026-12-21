@@ -1,0 +1,186 @@
+// Types and constants shared by the three parts of the intercom module:
+// the main-process controller (index.ts), the preload (preload.ts) and the
+// engine renderer (engine/). Must not import electron or Node/DOM-only APIs.
+
+/** SIP account and media settings of one receiver. */
+export interface IntercomConfig {
+  /** Asterisk WebSocket URL, e.g. wss://192.168.1.100:8089/ws */
+  server: string;
+  /** SIP domain. Defaults to the host name of `server`. */
+  domain: string;
+  /** Receiver extension (digits), as in the server's users.csv */
+  extension: string;
+  password: string;
+  /** ICE servers for WebRTC. Usually empty on a LAN. */
+  iceServers: IceServer[];
+  /** Optional audio devices (deviceId from enumerateDevices). Default devices if omitted. */
+  audio: {
+    inputDeviceId?: string;
+    outputDeviceId?: string;
+  };
+}
+
+export interface IceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export type ConnectionState =
+  /** Not started, or stopped by the host app */
+  | "stopped"
+  /** First connection attempt in progress */
+  | "connecting"
+  /** Registered to the server: calls will be answered */
+  | "registered"
+  /** Lost the connection or registration; retrying with backoff */
+  | "reconnecting";
+
+export interface CallStatus {
+  /** Caller extension (the central) */
+  remote: string;
+  remoteName?: string;
+  /** ms timestamp when the call was answered */
+  since: number;
+}
+
+export interface IntercomStatus {
+  connection: ConnectionState;
+  /** Last connection/registration error, cleared once registered */
+  error?: string;
+  /** Current call, or null when idle */
+  call: CallStatus | null;
+}
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+/** What the engine receives from the main process at start-up. */
+export interface EngineInit {
+  config: IntercomConfig;
+  /** Send a 440 Hz test tone instead of the microphone */
+  testTone: boolean;
+}
+
+/**
+ * IPC channels between the controller and the engine window. They are
+ * registered on the engine's own `webContents.ipc`, never on the global
+ * ipcMain, so they cannot clash with the host app's channels.
+ */
+export const IPC = {
+  /** engine → main (invoke): get EngineInit */
+  init: "talkback-intercom:init",
+  /** engine → main: IntercomStatus */
+  status: "talkback-intercom:status",
+  /** engine → main: [LogLevel, message] */
+  log: "talkback-intercom:log",
+  /** main → engine: unregister and hang up */
+  stop: "talkback-intercom:stop",
+  /** engine → main: stop finished */
+  stopped: "talkback-intercom:stopped",
+} as const;
+
+/** Name of the API the preload exposes on `window` of the engine page. */
+export const ENGINE_API_KEY = "talkbackEngine";
+
+/** API that preload.ts exposes to the engine page. */
+export interface EngineBridge {
+  init(): Promise<EngineInit>;
+  status(status: IntercomStatus): void;
+  log(level: LogLevel, message: string): void;
+  onStop(handler: () => void): void;
+  stopped(): void;
+}
+
+export class IntercomConfigError extends Error {
+  override name = "IntercomConfigError";
+}
+
+/**
+ * Validates an untrusted object (e.g. parsed JSON) and returns a complete
+ * IntercomConfig. Throws IntercomConfigError with a readable message.
+ */
+export function parseIntercomConfig(raw: unknown): IntercomConfig {
+  if (!isObject(raw)) throw new IntercomConfigError("設定必須是 JSON 物件");
+
+  const server = raw.server;
+  if (typeof server !== "string" || !/^wss?:\/\//i.test(server)) {
+    throw new IntercomConfigError("server 必須是 wss:// 或 ws:// 開頭的網址");
+  }
+  let host: string;
+  try {
+    host = new URL(server).hostname;
+  } catch {
+    throw new IntercomConfigError("server 網址格式錯誤");
+  }
+
+  const domain = raw.domain === undefined || raw.domain === "" ? host : raw.domain;
+  if (typeof domain !== "string" || domain.trim() === "") {
+    throw new IntercomConfigError("domain 必須是字串");
+  }
+
+  const extension = typeof raw.extension === "number" ? String(raw.extension) : raw.extension;
+  if (typeof extension !== "string" || !/^\d+$/.test(extension)) {
+    throw new IntercomConfigError("extension 必須是數字分機");
+  }
+
+  const password = raw.password;
+  if (typeof password !== "string" || password === "") {
+    throw new IntercomConfigError("password 不可為空");
+  }
+
+  const iceServers = raw.iceServers ?? [];
+  if (!Array.isArray(iceServers) || !iceServers.every(isIceServer)) {
+    throw new IntercomConfigError("iceServers 必須是 RTCIceServer 陣列");
+  }
+
+  const audioRaw = raw.audio ?? {};
+  if (!isObject(audioRaw)) throw new IntercomConfigError("audio 必須是物件");
+  const audio: IntercomConfig["audio"] = {};
+  for (const key of ["inputDeviceId", "outputDeviceId"] as const) {
+    const v = audioRaw[key];
+    if (v === undefined || v === "") continue;
+    if (typeof v !== "string") throw new IntercomConfigError(`audio.${key} 必須是字串`);
+    audio[key] = v;
+  }
+
+  return { server, domain: domain.trim(), extension, password, iceServers, audio };
+}
+
+/** How the controller treats the server's TLS certificate (wss:// only). */
+export interface TlsOptions {
+  /**
+   * Certificate fingerprints to trust even if the system does not, in the
+   * form Electron reports them (e.g. "sha256/AbC…="). The rejected
+   * fingerprint is written to the log, so it can be copied from there.
+   */
+  trustedFingerprints?: string[];
+  /** Accept any certificate of the server host. Testing only. */
+  allowInvalidCertificate?: boolean;
+}
+
+export function parseTlsOptions(raw: unknown): TlsOptions {
+  if (raw === undefined) return {};
+  if (!isObject(raw)) throw new IntercomConfigError("tls 必須是物件");
+  const fps = raw.trustedFingerprints ?? [];
+  if (!Array.isArray(fps) || !fps.every((f) => typeof f === "string" && f !== "")) {
+    throw new IntercomConfigError("tls.trustedFingerprints 必須是字串陣列");
+  }
+  const allow = raw.allowInvalidCertificate ?? false;
+  if (typeof allow !== "boolean") throw new IntercomConfigError("tls.allowInvalidCertificate 必須是 true 或 false");
+  return { trustedFingerprints: fps, allowInvalidCertificate: allow };
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isIceServer(v: unknown): v is IceServer {
+  if (!isObject(v)) return false;
+  const urls = v.urls;
+  const urlsOk = typeof urls === "string" || (Array.isArray(urls) && urls.every((u) => typeof u === "string"));
+  return (
+    urlsOk &&
+    (v.username === undefined || typeof v.username === "string") &&
+    (v.credential === undefined || typeof v.credential === "string")
+  );
+}
