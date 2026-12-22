@@ -26,6 +26,7 @@ receiver/
     │   ├── preload.ts         # 引擎視窗的 preload（只開放幾個呼叫）
     │   └── engine/
     │       ├── engine.html    # 引擎頁面
+    │       ├── devices.ts     # 麥克風、喇叭的挑選（純瀏覽器程式碼）
     │       ├── engine.ts      # 引擎進入點：把 phone 接到 IPC
     │       └── phone.ts       # SIP.js 自動接聽邏輯（純瀏覽器程式碼，不依賴 Electron）
     └── app/                   # 示範宿主
@@ -66,7 +67,8 @@ cp config.example.json config.json
 | `domain` | SIP 網域，可省略（預設為 `server` 的主機名稱） |
 | `extension` / `password` | `server/config/users.csv` 中角色為 `receiver` 的分機和密碼 |
 | `iceServers` | WebRTC ICE 伺服器，區網內通常留空 |
-| `audio.inputDeviceId` / `audio.outputDeviceId` | 指定麥克風或喇叭（`enumerateDevices` 的 deviceId），可省略 |
+| `audio.inputDevice` / `audio.outputDevice` | 指定麥克風或喇叭的名稱，留空就用系統預設（見下方「麥克風與喇叭」） |
+| `audio.inputDeviceId` / `audio.outputDeviceId` | 改用 Chromium 的 deviceId 指定，優先於名稱，通常不需要 |
 | `tls.trustedFingerprints` | 要信任的伺服器憑證指紋（見下方「憑證」） |
 | `tls.allowInvalidCertificate` | 接受伺服器的任何憑證，**只限測試** |
 
@@ -77,6 +79,26 @@ cp config.example.json config.json
 3. app 目錄下的 `config.json`（開發時就是 `receiver/config.json`）
 
 `config.json` 含有密碼，已列在 `.gitignore`，不要 commit。
+
+### 麥克風與喇叭
+
+啟動時和裝置插拔時，log 會列出可用的裝置，接聽時會記錄實際使用的麥克風：
+
+```
+[intercom] 可用的麥克風：MacBook Pro Microphone (Built-in)、USB Audio Device
+[intercom] 可用的喇叭：MacBook Pro Speakers (Built-in)
+[intercom] 使用麥克風：USB Audio Device
+```
+
+把名稱填進設定檔即可指定裝置，不分大小寫，也可以只填一部分：
+
+```json
+"audio": { "inputDevice": "USB Audio Device", "outputDevice": "MacBook Pro Speakers" }
+```
+
+- 裝置在每次接聽時決定，通話中不會切換。
+- 找不到指定的裝置時會記錄警告，並改用系統預設。
+- 沒有麥克風、沒有權限，或 5 秒內無法開啟時，仍然會接通並聽得到主控端，但送出的是靜音，log 會記錄錯誤。
 
 ## 開發與執行
 

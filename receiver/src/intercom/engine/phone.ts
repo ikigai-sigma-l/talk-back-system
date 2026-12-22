@@ -7,6 +7,7 @@ import {
   UserAgentState,
   Web,
 } from "sip.js";
+import { AudioDevices } from "./devices";
 import type { CallStatus, ConnectionState, IntercomConfig, IntercomStatus, LogLevel } from "../shared";
 
 export interface PhoneOptions {
@@ -51,6 +52,7 @@ export class AutoAnswerPhone {
   private attempt = 0;
   private retryTimer?: number;
   private readonly audio = new Audio();
+  private readonly devices: AudioDevices;
 
   constructor(
     private readonly config: IntercomConfig,
@@ -58,6 +60,7 @@ export class AutoAnswerPhone {
     private readonly options: PhoneOptions = {},
   ) {
     this.audio.autoplay = true;
+    this.devices = new AudioDevices(config.audio, (level, message) => events.log(level, message));
   }
 
   start(): void {
@@ -65,6 +68,7 @@ export class AutoAnswerPhone {
     this.running = true;
     this.ua = this.createUserAgent();
     window.addEventListener("online", this.onOnline);
+    this.devices.watch();
     this.setConnection("connecting");
     void this.connect();
   }
@@ -74,6 +78,7 @@ export class AutoAnswerPhone {
     if (!this.running) return;
     this.running = false;
     window.removeEventListener("online", this.onOnline);
+    this.devices.unwatch();
     this.clearRetry();
 
     const session = this.session;
@@ -120,9 +125,10 @@ export class AutoAnswerPhone {
         peerConnectionConfiguration: { iceServers: config.iceServers },
         iceGatheringTimeout: 3000,
       },
-      ...(this.options.testTone
-        ? { sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(testToneStream) }
-        : {}),
+      // Picks the microphone itself, so the constraints SIP.js passes are unused
+      sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(() =>
+        this.options.testTone ? this.devices.openTestTone() : this.devices.openMicrophone(),
+      ),
       userAgentString: "talk-back-receiver",
       // Reconnection is handled here (SIP.js default reconnectionAttempts is 0)
       logBuiltinEnabled: false,
@@ -257,7 +263,7 @@ export class AutoAnswerPhone {
     invitation.stateChange.addListener((s) => {
       if (this.session !== invitation) return;
       if (s === SessionState.Established) {
-        this.attachRemoteAudio(invitation);
+        void this.attachRemoteAudio(invitation);
         this.call = { remote, remoteName, since: Date.now() };
         this.emitStatus();
       } else if (s === SessionState.Terminated) {
@@ -265,11 +271,10 @@ export class AutoAnswerPhone {
       }
     });
 
-    const input = this.config.audio.inputDeviceId;
     invitation
       .accept({
         sessionDescriptionHandlerOptions: {
-          constraints: { audio: input ? { deviceId: { ideal: input } } : true, video: false },
+          constraints: { audio: true, video: false },
         },
       })
       .catch((e: unknown) => {
@@ -280,15 +285,16 @@ export class AutoAnswerPhone {
       });
   }
 
-  private attachRemoteAudio(invitation: Invitation): void {
+  private async attachRemoteAudio(invitation: Invitation): Promise<void> {
     const sdh = invitation.sessionDescriptionHandler as Web.SessionDescriptionHandler | undefined;
     if (!sdh) return;
-    const output = this.config.audio.outputDeviceId;
-    if (output) {
-      this.audio.setSinkId(output).catch((e: unknown) => {
-        this.events.log("warn", `無法切換喇叭裝置，使用預設裝置：${e instanceof Error ? e.message : String(e)}`);
-      });
-    }
+    const speaker = await this.devices.findSpeaker();
+    // "" is the system default; also undoes the speaker of an earlier call
+    await this.audio.setSinkId(speaker ?? "").catch((e: unknown) => {
+      this.events.log("warn", `無法切換喇叭，沿用目前的喇叭：${e instanceof Error ? e.message : String(e)}`);
+    });
+    // The call may have ended meanwhile
+    if (this.session !== invitation) return;
     this.audio.srcObject = sdh.remoteMediaStream;
     this.audio.play().catch((e: unknown) => {
       this.events.log("error", `無法播放通話聲音：${e instanceof Error ? e.message : String(e)}`);
@@ -313,22 +319,6 @@ export class AutoAnswerPhone {
   private emitStatus(): void {
     this.events.status({ connection: this.connection, error: this.error, call: this.call && { ...this.call } });
   }
-}
-
-let toneContext: AudioContext | undefined;
-
-/** MediaStream factory that sends a quiet 440 Hz tone (testing without a microphone). */
-function testToneStream(): Promise<MediaStream> {
-  toneContext ??= new AudioContext();
-  const osc = toneContext.createOscillator();
-  const gain = toneContext.createGain();
-  const dest = toneContext.createMediaStreamDestination();
-  osc.frequency.value = 440;
-  gain.gain.value = 0.1;
-  osc.connect(gain).connect(dest);
-  osc.start();
-  dest.stream.getAudioTracks()[0]?.addEventListener("ended", () => osc.stop());
-  return Promise.resolve(dest.stream);
 }
 
 function withTimeout(p: Promise<void>, ms: number): Promise<void> {

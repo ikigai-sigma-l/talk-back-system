@@ -13,8 +13,14 @@ export interface IntercomConfig {
   password: string;
   /** ICE servers for WebRTC. Usually empty on a LAN. */
   iceServers: IceServer[];
-  /** Optional audio devices (deviceId from enumerateDevices). Default devices if omitted. */
+  /**
+   * Optional audio devices, by name (as listed in the log at start-up) or by
+   * Chromium deviceId, which wins if both are set. System default if omitted
+   * or not found.
+   */
   audio: {
+    inputDevice?: string;
+    outputDevice?: string;
     inputDeviceId?: string;
     outputDeviceId?: string;
   };
@@ -136,7 +142,7 @@ export function parseIntercomConfig(raw: unknown): IntercomConfig {
   const audioRaw = raw.audio ?? {};
   if (!isObject(audioRaw)) throw new IntercomConfigError("audio 必須是物件");
   const audio: IntercomConfig["audio"] = {};
-  for (const key of ["inputDeviceId", "outputDeviceId"] as const) {
+  for (const key of ["inputDevice", "outputDevice", "inputDeviceId", "outputDeviceId"] as const) {
     const v = audioRaw[key];
     if (v === undefined || v === "") continue;
     if (typeof v !== "string") throw new IntercomConfigError(`audio.${key} 必須是字串`);

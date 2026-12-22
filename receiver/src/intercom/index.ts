@@ -97,7 +97,7 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
       const granted =
         systemPreferences.getMediaAccessStatus("microphone") === "granted" ||
         (await systemPreferences.askForMediaAccess("microphone"));
-      if (!granted) this.logger.warn("macOS 未允許使用麥克風：通話仍會接通，但對方聽不到聲音");
+      if (!granted) this.logger.warn("macOS 未允許使用麥克風：通話仍會接通，但對方聽不到這一端的聲音");
     }
 
     this.configureSession(session.fromPartition(this.partition));

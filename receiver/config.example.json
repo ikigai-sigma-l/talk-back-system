@@ -4,7 +4,10 @@
   "extension": "2001",
   "password": "ChangeMe-Receiver-2001",
   "iceServers": [],
-  "audio": {},
+  "audio": {
+    "inputDevice": "",
+    "outputDevice": ""
+  },
   "tls": {
     "trustedFingerprints": [],
     "allowInvalidCertificate": false
