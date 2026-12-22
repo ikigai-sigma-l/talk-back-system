@@ -7,6 +7,9 @@ services:
       dockerfile: Dockerfile
     image: talk-back/asterisk:20
     container_name: talk-back-asterisk
+    # Fixed name: PJSIP can put the hostname in SIP headers, and SIP.js cannot
+    # parse Docker's random container IDs when they start with a digit
+    hostname: talk-back-asterisk
     restart: unless-stopped
     env_file: .env
     ports:
