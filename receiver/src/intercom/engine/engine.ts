@@ -19,6 +19,8 @@ async function main(): Promise<void> {
     phone.stop().finally(() => bridge.stopped());
   });
 
+  bridge.onResume(() => phone.checkConnection("系統已喚醒"));
+
   phone.start();
 }
 

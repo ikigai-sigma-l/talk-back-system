@@ -11,6 +11,9 @@ const bridge: EngineBridge = {
   onStop: (handler) => {
     ipcRenderer.on(IPC.stop, () => handler());
   },
+  onResume: (handler) => {
+    ipcRenderer.on(IPC.resume, () => handler());
+  },
   stopped: () => ipcRenderer.send(IPC.stopped),
 };
 

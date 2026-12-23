@@ -3,6 +3,7 @@ import {
   Registerer,
   RegistererState,
   SessionState,
+  URI,
   UserAgent,
   UserAgentState,
   Web,
@@ -25,15 +26,21 @@ const RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 20000, 30000];
 /** Wrong password: no point hammering the server. */
 const AUTH_RETRY_MS = 60000;
 const REGISTER_EXPIRES_S = 300;
+const REGISTER_TIMEOUT_MS = 10000;
+/** Dead connections are noticed within interval + timeout. */
+const ALIVE_INTERVAL_MS = 20000;
+const ALIVE_TIMEOUT_MS = 10000;
 const STOP_TIMEOUT_MS = 1500;
 
 class AuthError extends Error {}
+class TimeoutError extends Error {}
 
 /**
  * SIP client of a receiver. It only answers:
  *
  * - registers to Asterisk and keeps the registration alive forever
- *   (reconnects with backoff after network loss, server restart, sleep…);
+ *   (reconnects with backoff after network loss, server restart, sleep…,
+ *   and pings the server to notice a connection that died silently);
  * - answers every incoming call at once, with no ringtone and no way to
  *   refuse it (a second call while busy gets 486; the server never sends one);
  * - never dials and has no hangup: the call ends when the central hangs up.
@@ -51,6 +58,11 @@ export class AutoAnswerPhone {
   private connecting = false;
   private attempt = 0;
   private retryTimer?: number;
+  private aliveTimer?: number;
+  /** Identifies the check in progress; a newer one replaces it */
+  private aliveCheck?: object;
+  private serverAnswersPing = false;
+  private pingWarned = false;
   private readonly audio = new Audio();
   private readonly devices: AudioDevices;
 
@@ -77,9 +89,11 @@ export class AutoAnswerPhone {
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    this.connecting = false;
     window.removeEventListener("online", this.onOnline);
     this.devices.unwatch();
     this.clearRetry();
+    this.clearAliveCheck();
 
     const session = this.session;
     if (session) {
@@ -111,15 +125,15 @@ export class AutoAnswerPhone {
     const uri = UserAgent.makeURI(`sip:${config.extension}@${config.domain}`);
     if (!uri) throw new Error(`分機或 SIP 網域格式錯誤：${config.extension}@${config.domain}`);
 
-    return new UserAgent({
+    // Undefined while the constructor runs, which already logs
+    let ua: UserAgent | undefined;
+    ua = new UserAgent({
       uri,
       authorizationUsername: config.extension,
       authorizationPassword: config.password,
       transportOptions: {
         server: config.server,
         connectionTimeout: 8,
-        // Detects a dead connection (CRLF ping) on a long-running receiver
-        keepAliveInterval: 30,
       },
       sessionDescriptionHandlerFactoryOptions: {
         peerConnectionConfiguration: { iceServers: config.iceServers },
@@ -134,38 +148,54 @@ export class AutoAnswerPhone {
       logBuiltinEnabled: false,
       logLevel: "warn",
       logConnector: (level, category, _label, content) => {
-        this.events.log(level === "error" ? "error" : level === "warn" ? "warn" : "debug", `[sip.js ${category}] ${content}`);
+        // Errors of a UA that was already given up are expected
+        const shown = this.ua === ua && (level === "error" || level === "warn") ? level : "debug";
+        this.events.log(shown, `[sip.js ${category}] ${content}`);
       },
       delegate: {
-        onInvite: (invitation) => this.onInvite(invitation),
-        onDisconnect: (error) => this.onDisconnect(error),
+        onInvite: (invitation) => {
+          if (this.ua === ua) this.onInvite(invitation);
+        },
+        onDisconnect: (error) => {
+          if (this.ua === ua) this.onDisconnect(error);
+        },
       },
     });
+    return ua;
   }
 
   private async connect(): Promise<void> {
     const ua = this.ua;
     if (!this.running || this.connecting || !ua) return;
     this.connecting = true;
+    // False once this attempt was overtaken by stop() or loseConnection()
+    const current = () => this.running && this.ua === ua;
     try {
       if (!ua.isConnected()) {
         if (ua.state === UserAgentState.Stopped) await ua.start();
         else await ua.reconnect();
+        if (!current()) return;
       }
-      await this.register();
-      if (!this.running) return;
+      await this.register(ua);
+      if (!current()) return;
       this.attempt = 0;
       this.error = undefined;
       this.setConnection("registered");
       this.events.log("info", `已註冊 ${this.config.extension}@${this.config.domain}，等待主控端來電`);
+      void this.checkAlive();
     } catch (e) {
-      if (!this.running) return;
-      this.error = e instanceof Error && e.message ? e.message : "無法連線到伺服器";
-      this.events.log("warn", `連線失敗：${this.error}`);
+      if (!current()) return;
+      const message = e instanceof Error && e.message ? e.message : "無法連線到伺服器";
+      if (e instanceof TimeoutError) {
+        this.loseConnection(message);
+        return;
+      }
+      this.error = message;
+      this.events.log("warn", `連線失敗：${message}`);
       this.setConnection(this.connection === "connecting" ? "connecting" : "reconnecting");
       this.scheduleRetry(e instanceof AuthError ? AUTH_RETRY_MS : undefined);
     } finally {
-      this.connecting = false;
+      if (this.ua === ua) this.connecting = false;
     }
   }
 
@@ -174,14 +204,14 @@ export class AutoAnswerPhone {
    * reused for the life of the UA: disposing it would send an un-REGISTER for
    * the contact being registered again.
    */
-  private register(): Promise<void> {
-    const ua = this.ua!;
+  private register(ua: UserAgent): Promise<void> {
     if (!this.registerer) {
       const registerer = new Registerer(ua, { expires: REGISTER_EXPIRES_S });
       registerer.stateChange.addListener((s) => {
         // A refresh was rejected (e.g. password changed on the server)
         if (s === RegistererState.Unregistered && this.registerer === registerer && this.connection === "registered") {
           this.events.log("warn", "註冊已失效，重新註冊");
+          this.clearAliveCheck();
           this.setConnection("reconnecting");
           this.scheduleRetry();
         }
@@ -191,11 +221,17 @@ export class AutoAnswerPhone {
     const registerer = this.registerer;
 
     return new Promise<void>((resolve, reject) => {
+      // SIP.js itself would wait 32 s
+      const timer = setTimeout(() => reject(new TimeoutError("註冊逾時，伺服器沒有回應")), REGISTER_TIMEOUT_MS);
       registerer
         .register({
           requestDelegate: {
-            onAccept: () => resolve(),
+            onAccept: () => {
+              clearTimeout(timer);
+              resolve();
+            },
             onReject: (response) => {
+              clearTimeout(timer);
               const code = response.message.statusCode ?? 0;
               reject(
                 code === 401 || code === 403 || code === 407
@@ -205,31 +241,104 @@ export class AutoAnswerPhone {
             },
           },
         })
-        .catch(() => reject(new Error("註冊失敗")));
+        .catch(() => {
+          clearTimeout(timer);
+          reject(new Error("註冊失敗"));
+        });
     });
   }
 
   private onDisconnect(error?: Error): void {
     if (!this.running || !error) return;
-    // The WebSocket dropped: the server ends any call and forgets the contact
-    this.events.log("warn", `與伺服器的連線中斷：${error.message}`);
-    if (this.session) {
-      const s = this.session;
+    // Failed connection attempts are handled by connect()
+    this.loseConnection(`與伺服器的連線中斷：${error.message}`);
+  }
+
+  /**
+   * The connection is gone, or no longer answers: ends any call (the server
+   * side of it is lost too) and starts over with a new UserAgent. The old one
+   * is not reused because its unanswered requests would block registering again
+   * for up to 32 s, and because its dead WebSocket still counts as connected.
+   */
+  private loseConnection(reason: string): void {
+    this.events.log("warn", reason);
+    this.clearAliveCheck();
+    this.clearRetry();
+
+    const ua = this.ua;
+    const session = this.session;
+    this.ua = this.createUserAgent();
+    this.registerer = undefined;
+    this.connecting = false;
+
+    if (session) {
       this.finishCall();
-      s.dispose().catch(() => undefined);
+      session.dispose().catch(() => undefined);
     }
-    this.error = "與伺服器的連線中斷";
+    // Close first, so nothing below waits for a server that does not answer
+    ua?.transport.disconnect().catch(() => undefined);
+    ua?.stop().catch(() => undefined);
+
+    this.error = reason;
     this.setConnection("reconnecting");
     this.scheduleRetry();
   }
 
-  private readonly onOnline = (): void => {
-    if (!this.running || this.connection === "registered") return;
-    this.events.log("info", "網路已恢復，立即重新連線");
+  // ------------------------------------------------------------ dead connection
+
+  /**
+   * Checks at once whether the server still answers, or reconnects at once if
+   * already disconnected. For moments when the network may have changed.
+   */
+  checkConnection(reason: string): void {
+    if (!this.running) return;
+    if (this.connection === "registered") {
+      this.events.log("debug", `${reason}，檢查連線`);
+      void this.checkAlive();
+      return;
+    }
+    this.events.log("info", `${reason}，立即重新連線`);
     this.clearRetry();
     this.attempt = 0;
     void this.connect();
-  };
+  }
+
+  private readonly onOnline = (): void => this.checkConnection("網路已恢復");
+
+  /**
+   * When the network vanishes silently (cable pulled, Wi-Fi lost, router off)
+   * the WebSocket stays "open" for minutes. So ask the server regularly, and
+   * drop the connection when it does not answer.
+   */
+  private async checkAlive(): Promise<void> {
+    this.clearAliveCheck();
+    const ua = this.ua;
+    if (!ua || this.connection !== "registered") return;
+    const check = {};
+    this.aliveCheck = check;
+    const answered = await ping(ua, ALIVE_TIMEOUT_MS);
+    if (this.aliveCheck !== check) return; // superseded or disconnected meanwhile
+
+    if (answered) {
+      this.serverAnswersPing = true;
+    } else if (this.serverAnswersPing) {
+      this.loseConnection(`伺服器 ${ALIVE_TIMEOUT_MS / 1000} 秒沒有回應，視為斷線`);
+      return;
+    } else if (!this.pingWarned) {
+      // Never drop a working connection just because a server ignores OPTIONS
+      this.pingWarned = true;
+      this.events.log("warn", "伺服器不回應 OPTIONS，無法及早偵測網路無聲中斷");
+    }
+    this.aliveTimer = window.setTimeout(() => void this.checkAlive(), ALIVE_INTERVAL_MS);
+  }
+
+  private clearAliveCheck(): void {
+    clearTimeout(this.aliveTimer);
+    this.aliveTimer = undefined;
+    this.aliveCheck = undefined;
+  }
+
+  // ------------------------------------------------------------ retry
 
   private scheduleRetry(delayMs?: number): void {
     if (!this.running || this.retryTimer !== undefined) return;
@@ -323,4 +432,23 @@ export class AutoAnswerPhone {
 
 function withTimeout(p: Promise<void>, ms: number): Promise<void> {
   return Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+}
+
+/** Sends OPTIONS. Any answer, even an error, proves the server is reachable. */
+function ping(ua: UserAgent, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    const answered = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const { uri } = ua.configuration;
+    const target = new URI("sip", "", uri.host, uri.port);
+    const core = ua.userAgentCore;
+    core.request(core.makeOutgoingRequestMessage("OPTIONS", target, uri, target, {}), {
+      onAccept: answered,
+      onRedirect: answered,
+      onReject: answered,
+    });
+  });
 }

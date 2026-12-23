@@ -10,7 +10,7 @@
 // The SIP/WebRTC client runs in its own hidden window, with its own session
 // partition, preload and IPC channels, so it does not touch the host app's
 // windows, default session or ipcMain.
-import { app, BrowserWindow, powerSaveBlocker, session, systemPreferences, type Session } from "electron";
+import { app, BrowserWindow, powerMonitor, powerSaveBlocker, session, systemPreferences, type Session } from "electron";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { IPC, type EngineInit, type IntercomConfig, type IntercomStatus, type LogLevel, type TlsOptions } from "./shared";
@@ -101,6 +101,7 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
     }
 
     this.configureSession(session.fromPartition(this.partition));
+    powerMonitor.on("resume", this.onResume);
     this.createWindow();
   }
 
@@ -108,6 +109,7 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    powerMonitor.off("resume", this.onResume);
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
 
@@ -128,6 +130,11 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
   }
 
   // ------------------------------------------------------------ internal
+
+  private readonly onResume = (): void => {
+    const win = this.window;
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.resume);
+  };
 
   private configureSession(ses: Session): void {
     const isEngine = (wc: Electron.WebContents | null) => wc !== null && wc === this.window?.webContents;

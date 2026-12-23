@@ -41,13 +41,13 @@ SIP 和 WebRTC 必須在 Chromium 裡執行，所以 intercom 模組會自己開
 
 - **獨立的 session partition**（預設 `persist:talkback-intercom`）：麥克風權限、憑證例外和 Cookie 都只作用在引擎視窗，不會改到宿主的 default session。
 - **IPC 走 `webContents.ipc`**：只在引擎視窗自己的 webContents 上註冊，不使用全域的 `ipcMain`，頻道名稱不會和宿主衝突。
-- **引擎視窗的安全設定**：sandbox、contextIsolation，preload 只開放 5 個呼叫，並禁止開新視窗和跳轉頁面。
+- **引擎視窗的安全設定**：sandbox、contextIsolation，preload 只開放 6 個呼叫，並禁止開新視窗和跳轉頁面。
 - **自動復原**：引擎 renderer 當掉或被關閉時，2 秒後自動重建。
 - **`phone.ts` 不依賴 Electron**：同一份程式碼也可以在一般網頁裡測試或重用。
 
 ```
 宿主主程序 ──createIntercom()──▶ Intercom（index.ts）
-                                     │ webContents.ipc（init / status / log / stop）
+                                     │ webContents.ipc（init / status / log / resume / stop）
                                      ▼
                      隱藏視窗：preload.ts ─▶ engine.ts ─▶ phone.ts（SIP.js）
                                                               │ WSS + WebRTC
@@ -122,6 +122,19 @@ npm start
 
 - `npm run typecheck`：型別檢查
 - `npm run build`：只建置到 `dist/`
+
+### 斷線重連
+
+斷線後會自動重試，沒有次數上限：依序等 1、2、5、10、20 秒，之後每 30 秒一次。分機或密碼錯誤時改為每 60 秒一次。
+
+| 狀況 | 多久發現 |
+|---|---|
+| WebSocket 被關閉（例如伺服器重啟） | 立刻 |
+| 網路無聲中斷（拔網路線、Wi-Fi 消失、路由器斷電） | 約 30 秒內 |
+| 電腦從休眠醒來、系統回報網路恢復 | 立即檢查，10 秒內沒有回應就重連 |
+
+- 無聲中斷是靠每 20 秒送一次 SIP `OPTIONS` 偵測，10 秒內沒有任何回應就視為斷線。如果伺服器從來不回應 `OPTIONS`，只會記錄警告，不會因此斷線。
+- 通話中斷線時，通話會直接結束，重連後不會自動接回，要由主控端重撥。
 
 ### 關閉行為
 

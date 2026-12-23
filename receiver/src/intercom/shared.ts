@@ -81,6 +81,8 @@ export const IPC = {
   log: "talkback-intercom:log",
   /** main → engine: unregister and hang up */
   stop: "talkback-intercom:stop",
+  /** main → engine: the system woke up, check the connection */
+  resume: "talkback-intercom:resume",
   /** engine → main: stop finished */
   stopped: "talkback-intercom:stopped",
 } as const;
@@ -94,6 +96,7 @@ export interface EngineBridge {
   status(status: IntercomStatus): void;
   log(level: LogLevel, message: string): void;
   onStop(handler: () => void): void;
+  onResume(handler: () => void): void;
   stopped(): void;
 }
 
