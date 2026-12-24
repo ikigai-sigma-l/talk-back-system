@@ -9,6 +9,7 @@ import {
   Web,
 } from "sip.js";
 import { AudioDevices } from "./devices";
+import { WhepAudioSource } from "./whep";
 import type { CallStatus, ConnectionState, IntercomConfig, IntercomStatus, LogLevel } from "../shared";
 
 export interface PhoneOptions {
@@ -51,6 +52,9 @@ export class AutoAnswerPhone {
   private ua?: UserAgent;
   private registerer?: Registerer;
   private session?: Invitation;
+  /** Stream sent in the current call instead of the microphone, if configured */
+  private inputStream?: WhepAudioSource;
+  private inputTrack?: MediaStreamTrack;
   private call: CallStatus | null = null;
   private connection: ConnectionState = "stopped";
   private error?: string;
@@ -140,9 +144,12 @@ export class AutoAnswerPhone {
         iceGatheringTimeout: 3000,
       },
       // Picks the microphone itself, so the constraints SIP.js passes are unused
-      sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(() =>
-        this.options.testTone ? this.devices.openTestTone() : this.devices.openMicrophone(),
-      ),
+      sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(async () => {
+        if (this.options.testTone) return this.devices.openTestTone();
+        // Answer with silence at once; sendInputTrack() swaps the stream in
+        if (config.audio.inputStreamUrl) return this.devices.openSilence();
+        return this.devices.openMicrophone();
+      }),
       userAgentString: "talk-back-receiver",
       // Reconnection is handled here (SIP.js default reconnectionAttempts is 0)
       logBuiltinEnabled: false,
@@ -373,6 +380,7 @@ export class AutoAnswerPhone {
       if (this.session !== invitation) return;
       if (s === SessionState.Established) {
         void this.attachRemoteAudio(invitation);
+        if (this.inputTrack) this.sendInputTrack();
         this.call = { remote, remoteName, since: Date.now() };
         this.emitStatus();
       } else if (s === SessionState.Terminated) {
@@ -380,6 +388,7 @@ export class AutoAnswerPhone {
       }
     });
 
+    this.startInputStream();
     invitation
       .accept({
         sessionDescriptionHandlerOptions: {
@@ -392,6 +401,39 @@ export class AutoAnswerPhone {
           void invitation.dispose().catch(() => undefined);
         }
       });
+  }
+
+  private startInputStream(): void {
+    const { inputStreamUrl, inputStreamToken } = this.config.audio;
+    if (!inputStreamUrl || this.options.testTone) return;
+    this.inputStream = new WhepAudioSource({
+      url: inputStreamUrl,
+      token: inputStreamToken,
+      iceServers: this.config.iceServers,
+      log: (level, message) => this.events.log(level, message),
+      onTrack: (track) => {
+        this.inputTrack = track;
+        // Else sent as soon as the call is up
+        if (this.session?.state === SessionState.Established) this.sendInputTrack();
+      },
+    });
+    this.inputStream.start();
+  }
+
+  /** Sends the received stream to the central, or silence while there is none. */
+  private sendInputTrack(): void {
+    const sdh = this.session?.sessionDescriptionHandler as Web.SessionDescriptionHandler | undefined;
+    const sender = sdh?.peerConnection?.getSenders().find((s) => s.track?.kind === "audio");
+    const track = this.inputTrack ?? this.devices.openSilence().getAudioTracks()[0]!;
+    if (!sender) {
+      this.events.log("error", "無法送出聲音串流：通話沒有音訊軌");
+      return;
+    }
+    const previous = sender.track;
+    sender.replaceTrack(track).then(
+      () => previous?.stop(),
+      (e: unknown) => this.events.log("error", `無法送出聲音串流：${e instanceof Error ? e.message : String(e)}`),
+    );
   }
 
   private async attachRemoteAudio(invitation: Invitation): Promise<void> {
@@ -413,6 +455,9 @@ export class AutoAnswerPhone {
   private finishCall(): void {
     if (!this.session) return;
     this.session = undefined;
+    this.inputStream?.stop();
+    this.inputStream = undefined;
+    this.inputTrack = undefined;
     this.call = null;
     this.audio.srcObject = null;
     this.emitStatus();

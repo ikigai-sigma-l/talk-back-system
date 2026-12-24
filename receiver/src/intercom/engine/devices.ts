@@ -47,9 +47,13 @@ export class AudioDevices {
       return this.opened(await openWithTimeout(true));
     } catch (e) {
       this.log("error", `無法使用麥克風，仍會接通，但對方聽不到這一端的聲音：${describe(e)}`);
-      this.silentTrack ??= this.createTrack(0);
-      return new MediaStream([this.silentTrack.clone()]);
+      return this.openSilence();
     }
+  }
+
+  openSilence(): MediaStream {
+    this.silentTrack ??= this.createTrack(0);
+    return new MediaStream([this.silentTrack.clone()]);
   }
 
   /** A quiet 440 Hz tone, for testing without a microphone. */

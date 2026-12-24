@@ -23,6 +23,14 @@ export interface IntercomConfig {
     outputDevice?: string;
     inputDeviceId?: string;
     outputDeviceId?: string;
+    /**
+     * WHEP URL of a WebRTC stream (MediaMTX, SRS, …) to send instead of the
+     * microphone, which is then never opened: for when another program holds it
+     * and publishes its sound.
+     */
+    inputStreamUrl?: string;
+    /** Bearer token for inputStreamUrl */
+    inputStreamToken?: string;
   };
 }
 
@@ -145,17 +153,31 @@ export function parseIntercomConfig(raw: unknown): IntercomConfig {
   const audioRaw = raw.audio ?? {};
   if (!isObject(audioRaw)) throw new IntercomConfigError("audio 必須是物件");
   const audio: IntercomConfig["audio"] = {};
-  for (const key of ["inputDevice", "outputDevice", "inputDeviceId", "outputDeviceId"] as const) {
+  for (const key of ["inputDevice", "outputDevice", "inputDeviceId", "outputDeviceId", "inputStreamUrl", "inputStreamToken"] as const) {
     const v = audioRaw[key];
     if (v === undefined || v === "") continue;
     if (typeof v !== "string") throw new IntercomConfigError(`audio.${key} 必須是字串`);
     audio[key] = v;
   }
+  if (audio.inputStreamUrl !== undefined) {
+    let url: URL;
+    try {
+      url = new URL(audio.inputStreamUrl);
+    } catch {
+      throw new IntercomConfigError("audio.inputStreamUrl 網址格式錯誤");
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new IntercomConfigError("audio.inputStreamUrl 必須是 http:// 或 https:// 開頭的 WHEP 網址");
+    }
+    if (url.username || url.password) {
+      throw new IntercomConfigError("audio.inputStreamUrl 不可包含帳號密碼，請改用 audio.inputStreamToken");
+    }
+  }
 
   return { server, domain: domain.trim(), extension, password, iceServers, audio };
 }
 
-/** How the controller treats the server's TLS certificate (wss:// only). */
+/** How the controller treats the TLS certificates of `server` and `audio.inputStreamUrl`. */
 export interface TlsOptions {
   /**
    * Certificate fingerprints to trust even if the system does not, in the
@@ -163,7 +185,7 @@ export interface TlsOptions {
    * fingerprint is written to the log, so it can be copied from there.
    */
   trustedFingerprints?: string[];
-  /** Accept any certificate of the server host. Testing only. */
+  /** Accept any certificate of these hosts. Testing only. */
   allowInvalidCertificate?: boolean;
 }
 

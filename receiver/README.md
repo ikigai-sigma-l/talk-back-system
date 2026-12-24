@@ -28,6 +28,7 @@ receiver/
     │       ├── engine.html    # 引擎頁面
     │       ├── devices.ts     # 麥克風、喇叭的挑選（純瀏覽器程式碼）
     │       ├── engine.ts      # 引擎進入點：把 phone 接到 IPC
+    │       ├── whep.ts        # 從 SRS / MediaMTX 接收聲音，取代麥克風（純瀏覽器程式碼）
     │       └── phone.ts       # SIP.js 自動接聽邏輯（純瀏覽器程式碼，不依賴 Electron）
     └── app/                   # 示範宿主
         ├── main.ts            # 空白視窗、單一實例、結束前取消註冊
@@ -69,6 +70,8 @@ cp config.example.json config.json
 | `iceServers` | WebRTC ICE 伺服器，區網內通常留空 |
 | `audio.inputDevice` / `audio.outputDevice` | 指定麥克風或喇叭的名稱，留空就用系統預設（見下方「麥克風與喇叭」） |
 | `audio.inputDeviceId` / `audio.outputDeviceId` | 改用 Chromium 的 deviceId 指定，優先於名稱，通常不需要 |
+| `audio.inputStreamUrl` | 改用這個 WHEP 串流的聲音，不開麥克風（見下方「用串流取代麥克風」） |
+| `audio.inputStreamToken` | 串流的 Bearer token，不需要驗證時留空 |
 | `tls.trustedFingerprints` | 要信任的伺服器憑證指紋（見下方「憑證」） |
 | `tls.allowInvalidCertificate` | 接受伺服器的任何憑證，**只限測試** |
 
@@ -99,6 +102,27 @@ cp config.example.json config.json
 - 裝置在每次接聽時決定，通話中不會切換。
 - 找不到指定的裝置時會記錄警告，並改用系統預設。
 - 沒有麥克風、沒有權限，或 5 秒內無法開啟時，仍然會接通並聽得到主控端，但送出的是靜音，log 會記錄錯誤。
+
+### 用串流取代麥克風
+
+麥克風被另一個程式獨佔時，可以讓那個程式把聲音上傳到 MediaMTX 或 SRS，收話端再用 WebRTC（WHEP）取得聲音送給主控端：
+
+```json
+"audio": { "inputStreamUrl": "http://192.168.1.100:8889/mic-2001/whep" }
+```
+
+| 伺服器 | 預設的 WHEP 網址 |
+|---|---|
+| MediaMTX | `http://主機:8889/串流名稱/whep` |
+| SRS | `http://主機:1985/rtc/v1/whep/?app=live&stream=串流名稱` |
+
+- 每台收話端要用各自的串流名稱。
+- 設定後完全不會開啟麥克風，`inputDevice` 也不再有作用。喇叭設定不受影響。
+- 來電時先以靜音接通，收到串流後立刻換上。只在通話中連線，平時不占頻寬。
+- 串流不存在、中斷，或超過 5 秒沒有聲音封包時，會送出靜音並持續重試，**不會改開麥克風**。
+- 串流的音訊必須是 WebRTC 能播放的格式，建議 Opus。用 RTMP 上傳 AAC 時要由伺服器轉檔。
+- 用 `https://` 而且是自簽憑證時，要把它的指紋也加入 `tls.trustedFingerprints`。
+- **回音**：主控端的聲音從喇叭播出後，會被另一個程式的麥克風收進去再傳回主控端，收話端無法消除。請使用耳機或有硬體回音消除的設備，或由上傳的程式處理。
 
 ## 開發與執行
 
@@ -151,7 +175,7 @@ Asterisk 預設使用自簽憑證，Electron 不會信任它，連線會失敗�
 
 有兩種處理方式：
 
-- **建議**：確認是自己的伺服器後，把這個指紋加到 `tls.trustedFingerprints`。只有 `server` 這個主機、而且指紋相符的憑證會被接受；換憑證後要更新指紋。
+- **建議**：確認是自己的伺服器後，把這個指紋加到 `tls.trustedFingerprints`。只有 `server` 和 `audio.inputStreamUrl` 的主機、而且指紋相符的憑證會被接受；換憑證後要更新指紋。
 - 改用受系統信任的憑證，例如內部 CA。這種情況不需要任何設定。
 
 `allowInvalidCertificate: true` 會接受該主機的任何憑證，只在測試時使用。

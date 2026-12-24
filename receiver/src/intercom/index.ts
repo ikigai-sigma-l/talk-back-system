@@ -65,15 +65,17 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
   private readonly logger: IntercomLogger;
   private readonly assetsDir: string;
   private readonly partition: string;
-  private readonly serverHost: string;
-  private certWarned = false;
+  /** Hosts whose certificate the tls options apply to */
+  private readonly tlsHosts: Set<string>;
+  private readonly certWarned = new Set<string>();
 
   constructor(private readonly options: IntercomOptions) {
     super();
     this.logger = options.logger ?? consoleLogger;
     this.assetsDir = options.assetsDir ?? path.join(__dirname, "intercom");
     this.partition = options.partition ?? "persist:talkback-intercom";
-    this.serverHost = new URL(options.config.server).hostname.replace(/^\[|\]$/g, "");
+    const urls = [options.config.server, options.config.audio.inputStreamUrl];
+    this.tlsHosts = new Set(urls.flatMap((u) => (u ? [new URL(u).hostname.replace(/^\[|\]$/g, "")] : [])));
   }
 
   /** Latest status reported by the engine. */
@@ -92,7 +94,10 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
     await app.whenReady();
     if (!this.running) return;
 
-    const needsMic = this.options.testTone !== true && this.options.requestMicrophoneAccess !== false;
+    const needsMic =
+      this.options.testTone !== true &&
+      this.options.requestMicrophoneAccess !== false &&
+      !this.options.config.audio.inputStreamUrl;
     if (process.platform === "darwin" && needsMic) {
       const granted =
         systemPreferences.getMediaAccessStatus("microphone") === "granted" ||
@@ -147,25 +152,25 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
     ses.setPermissionCheckHandler((wc, permission) => isEngine(wc) && (permission === "media" || permission === "speaker-selection"));
 
     // Asterisk often uses a self-signed certificate: trust it only for the
-    // configured server host, and only when the host app opted in.
+    // configured hosts, and only when the host app opted in.
     const trusted = new Set(this.options.tls?.trustedFingerprints ?? []);
     const allowInvalid = this.options.tls?.allowInvalidCertificate === true;
     ses.setCertificateVerifyProc((request, callback) => {
-      if (request.hostname !== this.serverHost || request.errorCode === 0) return callback(-3);
+      if (!this.tlsHosts.has(request.hostname) || request.errorCode === 0) return callback(-3);
       const fingerprint = request.certificate.fingerprint;
       if (trusted.has(fingerprint)) return callback(0);
+      const warned = this.certWarned.has(request.hostname);
+      this.certWarned.add(request.hostname);
       if (allowInvalid) {
-        if (!this.certWarned) this.logger.warn(`接受未受信任的伺服器憑證（allowInvalidCertificate）：${fingerprint}`);
-        this.certWarned = true;
+        if (!warned) this.logger.warn(`接受未受信任的伺服器憑證（allowInvalidCertificate）：${request.hostname} ${fingerprint}`);
         return callback(0);
       }
-      if (!this.certWarned) {
+      if (!warned) {
         this.logger.error(
-          `伺服器憑證未受信任（${request.verificationResult}）。若確認是自己的伺服器，` +
+          `${request.hostname} 的伺服器憑證未受信任（${request.verificationResult}）。若確認是自己的伺服器，` +
             `把指紋加入 tls.trustedFingerprints：${fingerprint}`,
         );
       }
-      this.certWarned = true;
       callback(-3);
     });
   }

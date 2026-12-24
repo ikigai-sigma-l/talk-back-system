@@ -6,7 +6,9 @@
   "iceServers": [],
   "audio": {
     "inputDevice": "",
-    "outputDevice": ""
+    "outputDevice": "",
+    "inputStreamUrl": "",
+    "inputStreamToken": ""
   },
   "tls": {
     "trustedFingerprints": [],
