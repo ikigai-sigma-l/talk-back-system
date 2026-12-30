@@ -15,6 +15,14 @@ const bridge: EngineBridge = {
     ipcRenderer.on(IPC.resume, () => handler());
   },
   stopped: () => ipcRenderer.send(IPC.stopped),
+  decoderStart: (id) => ipcRenderer.send(IPC.decoderStart, id),
+  decoderStop: (id) => ipcRenderer.send(IPC.decoderStop, id),
+  onDecoderData: (handler) => {
+    ipcRenderer.on(IPC.decoderData, (_e, id: number, pcm: Uint8Array) => handler(id, pcm));
+  },
+  onDecoderEnd: (handler) => {
+    ipcRenderer.on(IPC.decoderEnd, (_e, id: number, error: string) => handler(id, error));
+  },
 };
 
 contextBridge.exposeInMainWorld(ENGINE_API_KEY, bridge);

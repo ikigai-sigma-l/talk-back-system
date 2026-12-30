@@ -9,12 +9,24 @@ import {
   Web,
 } from "sip.js";
 import { AudioDevices } from "./devices";
+import { PcmAudioSource } from "./pcm";
+import type { AudioSourceOptions, StreamAudioSource } from "./source";
 import { WhepAudioSource } from "./whep";
-import type { CallStatus, ConnectionState, IntercomConfig, IntercomStatus, LogLevel } from "../shared";
+import {
+  needsDecoder,
+  type CallStatus,
+  type ConnectionState,
+  type IntercomConfig,
+  type IntercomStatus,
+  type LogLevel,
+  type StreamDecoder,
+} from "../shared";
 
 export interface PhoneOptions {
   /** Send a 440 Hz test tone instead of the microphone */
   testTone?: boolean;
+  /** Needed for srt:// and rtmp:// input streams */
+  decoder?: StreamDecoder;
 }
 
 export interface PhoneEvents {
@@ -53,7 +65,7 @@ export class AutoAnswerPhone {
   private registerer?: Registerer;
   private session?: Invitation;
   /** Stream sent in the current call instead of the microphone, if configured */
-  private inputStream?: WhepAudioSource;
+  private inputStream?: StreamAudioSource;
   private inputTrack?: MediaStreamTrack;
   private call: CallStatus | null = null;
   private connection: ConnectionState = "stopped";
@@ -406,17 +418,23 @@ export class AutoAnswerPhone {
   private startInputStream(): void {
     const { inputStreamUrl, inputStreamToken } = this.config.audio;
     if (!inputStreamUrl || this.options.testTone) return;
-    this.inputStream = new WhepAudioSource({
-      url: inputStreamUrl,
-      token: inputStreamToken,
-      iceServers: this.config.iceServers,
+    const output: AudioSourceOptions = {
       log: (level, message) => this.events.log(level, message),
       onTrack: (track) => {
         this.inputTrack = track;
         // Else sent as soon as the call is up
         if (this.session?.state === SessionState.Established) this.sendInputTrack();
       },
-    });
+    };
+    if (!needsDecoder(inputStreamUrl)) {
+      const { iceServers } = this.config;
+      this.inputStream = new WhepAudioSource({ url: inputStreamUrl, token: inputStreamToken, iceServers, ...output });
+    } else if (this.options.decoder) {
+      this.inputStream = new PcmAudioSource(inputStreamUrl, this.options.decoder, output);
+    } else {
+      this.events.log("error", "無法播放 srt:// 或 rtmp:// 聲音串流：沒有解碼器");
+      return;
+    }
     this.inputStream.start();
   }
 

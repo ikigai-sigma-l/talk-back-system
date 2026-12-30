@@ -8,7 +8,8 @@
     "inputDevice": "",
     "outputDevice": "",
     "inputStreamUrl": "",
-    "inputStreamToken": ""
+    "inputStreamToken": "",
+    "ffmpegPath": ""
   },
   "tls": {
     "trustedFingerprints": [],

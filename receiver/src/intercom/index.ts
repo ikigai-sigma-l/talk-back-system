@@ -13,7 +13,8 @@
 import { app, BrowserWindow, powerMonitor, powerSaveBlocker, session, systemPreferences, type Session } from "electron";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { IPC, type EngineInit, type IntercomConfig, type IntercomStatus, type LogLevel, type TlsOptions } from "./shared";
+import { decodeStream } from "./decoder";
+import { IPC, needsDecoder, type EngineInit, type IntercomConfig, type IntercomStatus, type LogLevel, type TlsOptions } from "./shared";
 
 export * from "./shared";
 
@@ -61,6 +62,7 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
   private window?: BrowserWindow;
   private running = false;
   private restartTimer?: NodeJS.Timeout;
+  private decoder?: { id: number; stop: () => void };
   private powerBlockId?: number;
   private readonly logger: IntercomLogger;
   private readonly assetsDir: string;
@@ -131,6 +133,7 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
       });
       win.destroy();
     }
+    this.stopDecoder();
     this.setStatus({ connection: "stopped", call: null });
   }
 
@@ -211,6 +214,13 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
       if (fromEngine(e)) this.logger[level]?.(String(message));
     });
 
+    wc.ipc.on(IPC.decoderStart, (e, id: number) => {
+      if (fromEngine(e) && this.window === win) this.startDecoder(wc, id);
+    });
+    wc.ipc.on(IPC.decoderStop, (e, id: number) => {
+      if (fromEngine(e) && this.decoder?.id === id) this.stopDecoder();
+    });
+
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
     wc.on("will-navigate", (e) => e.preventDefault());
     wc.on("render-process-gone", (_e, details) => {
@@ -228,10 +238,31 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
     if (debug) wc.openDevTools({ mode: "detach" });
   }
 
+  /** Runs ffmpeg for the engine: one stream at a time, only the configured URL. */
+  private startDecoder(wc: Electron.WebContents, id: number): void {
+    this.stopDecoder();
+    const { inputStreamUrl, ffmpegPath } = this.options.config.audio;
+    if (!inputStreamUrl || !needsDecoder(inputStreamUrl)) return;
+    const send = (channel: string, payload: unknown): void => {
+      if (!wc.isDestroyed()) wc.send(channel, id, payload);
+    };
+    const stop = decodeStream(inputStreamUrl, ffmpegPath, {
+      data: (pcm) => send(IPC.decoderData, pcm),
+      end: (error) => send(IPC.decoderEnd, error),
+    });
+    this.decoder = { id, stop };
+  }
+
+  private stopDecoder(): void {
+    this.decoder?.stop();
+    this.decoder = undefined;
+  }
+
   private restartEngine(win: BrowserWindow): void {
     if (this.window !== win) return;
     this.window = undefined;
     if (!win.isDestroyed()) win.destroy();
+    this.stopDecoder();
     this.setStatus({ connection: "reconnecting", error: "通話引擎重新啟動中", call: null });
     if (!this.running || this.restartTimer) return;
     this.restartTimer = setTimeout(() => {

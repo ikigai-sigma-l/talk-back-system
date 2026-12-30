@@ -23,12 +23,15 @@ receiver/
     ├── intercom/              # ← 可移植模組，整個資料夾複製過去即可
     │   ├── index.ts           # 主程序 API：createIntercom()（宿主唯一需要 import 的檔案）
     │   ├── shared.ts          # 型別、IPC 頻道名稱、設定驗證（不依賴 Electron）
+    │   ├── decoder.ts         # 主程序：用 ffmpeg 解碼 SRT / RTMP 串流
     │   ├── preload.ts         # 引擎視窗的 preload（只開放幾個呼叫）
     │   └── engine/
     │       ├── engine.html    # 引擎頁面
     │       ├── devices.ts     # 麥克風、喇叭的挑選（純瀏覽器程式碼）
     │       ├── engine.ts      # 引擎進入點：把 phone 接到 IPC
-    │       ├── whep.ts        # 從 SRS / MediaMTX 接收聲音，取代麥克風（純瀏覽器程式碼）
+    │       ├── source.ts      # 聲音串流的共用部分：重試、中斷處理
+    │       ├── pcm.ts         # 播放 ffmpeg 解碼後的聲音，取代麥克風
+    │       ├── whep.ts        # 用 WebRTC（WHEP）接收聲音，取代麥克風
     │       └── phone.ts       # SIP.js 自動接聽邏輯（純瀏覽器程式碼，不依賴 Electron）
     └── app/                   # 示範宿主
         ├── main.ts            # 空白視窗、單一實例、結束前取消註冊
@@ -42,7 +45,7 @@ SIP 和 WebRTC 必須在 Chromium 裡執行，所以 intercom 模組會自己開
 
 - **獨立的 session partition**（預設 `persist:talkback-intercom`）：麥克風權限、憑證例外和 Cookie 都只作用在引擎視窗，不會改到宿主的 default session。
 - **IPC 走 `webContents.ipc`**：只在引擎視窗自己的 webContents 上註冊，不使用全域的 `ipcMain`，頻道名稱不會和宿主衝突。
-- **引擎視窗的安全設定**：sandbox、contextIsolation，preload 只開放 6 個呼叫，並禁止開新視窗和跳轉頁面。
+- **引擎視窗的安全設定**：sandbox、contextIsolation，preload 只開放少數幾個呼叫，並禁止開新視窗和跳轉頁面。
 - **自動復原**：引擎 renderer 當掉或被關閉時，2 秒後自動重建。
 - **`phone.ts` 不依賴 Electron**：同一份程式碼也可以在一般網頁裡測試或重用。
 
@@ -70,8 +73,9 @@ cp config.example.json config.json
 | `iceServers` | WebRTC ICE 伺服器，區網內通常留空 |
 | `audio.inputDevice` / `audio.outputDevice` | 指定麥克風或喇叭的名稱，留空就用系統預設（見下方「麥克風與喇叭」） |
 | `audio.inputDeviceId` / `audio.outputDeviceId` | 改用 Chromium 的 deviceId 指定，優先於名稱，通常不需要 |
-| `audio.inputStreamUrl` | 改用這個 WHEP 串流的聲音，不開麥克風（見下方「用串流取代麥克風」） |
-| `audio.inputStreamToken` | 串流的 Bearer token，不需要驗證時留空 |
+| `audio.inputStreamUrl` | 改用這個串流（SRT、RTMP 或 WHEP）的聲音，不開麥克風（見下方「用串流取代麥克風」） |
+| `audio.inputStreamToken` | WHEP 串流的 Bearer token，不需要驗證時留空 |
+| `audio.ffmpegPath` | ffmpeg 的路徑，只有 SRT / RTMP 需要。留空就從 `PATH` 和常見位置尋找 |
 | `tls.trustedFingerprints` | 要信任的伺服器憑證指紋（見下方「憑證」） |
 | `tls.allowInvalidCertificate` | 接受伺服器的任何憑證，**只限測試** |
 
@@ -105,22 +109,39 @@ cp config.example.json config.json
 
 ### 用串流取代麥克風
 
-麥克風被另一個程式獨佔時，可以讓那個程式把聲音上傳到 MediaMTX 或 SRS，收話端再用 WebRTC（WHEP）取得聲音送給主控端：
+麥克風被另一個程式獨佔時，可以讓那個程式把聲音上傳到 SRS 或 MediaMTX，收話端再取得這個聲音送給主控端：
 
 ```json
-"audio": { "inputStreamUrl": "http://192.168.1.100:8889/mic-2001/whep" }
+"audio": { "inputStreamUrl": "srt://192.168.1.100:10080?streamid=#!::r=audio/mic-2001,m=request" }
 ```
 
-| 伺服器 | 預設的 WHEP 網址 |
-|---|---|
-| MediaMTX | `http://主機:8889/串流名稱/whep` |
-| SRS | `http://主機:1985/rtc/v1/whep/?app=live&stream=串流名稱` |
+接法由網址開頭決定：
+
+| 網址 | 音訊編碼 | 需要 ffmpeg | 範例 |
+|---|---|---|---|
+| `srt://` | AAC 等 ffmpeg 支援的編碼 | 要，且須支援 SRT | `srt://主機:10080?streamid=#!::r=audio/串流名稱,m=request` |
+| `rtmp://` | 同上 | 要 | `rtmp://主機/audio/串流名稱` |
+| `http(s)://`（WHEP） | 必須是 Opus 等 WebRTC 編碼 | 不用 | MediaMTX：`http://主機:8889/串流名稱/whep`<br>SRS：`http://主機:1985/rtc/v1/whep/?app=live&stream=串流名稱` |
+
+上傳的是 Opus 時建議用 WHEP，延遲最低，也不必安裝 ffmpeg；上傳的是 AAC 時用 SRT 或 RTMP。
+
+SRT 和 RTMP 需要在收話端的電腦安裝 ffmpeg。macOS：
+
+```bash
+brew install ffmpeg
+```
+
+確認 ffmpeg 支援 SRT（有列出 `srt` 就是支援）：
+
+```bash
+ffmpeg -hide_banner -protocols | grep srt
+```
 
 - 每台收話端要用各自的串流名稱。
 - 設定後完全不會開啟麥克風，`inputDevice` 也不再有作用。喇叭設定不受影響。
 - 來電時先以靜音接通，收到串流後立刻換上。只在通話中連線，平時不占頻寬。
 - 串流不存在、中斷，或超過 5 秒沒有聲音封包時，會送出靜音並持續重試，**不會改開麥克風**。
-- 串流的音訊必須是 WebRTC 能播放的格式，建議 Opus。用 RTMP 上傳 AAC 時要由伺服器轉檔。
+- SRT 和 RTMP 的聲音是一批一批到達的，收話端會加上約 0.1～0.3 秒的緩衝，避免斷續。
 - 用 `https://` 而且是自簽憑證時，要把它的指紋也加入 `tls.trustedFingerprints`。
 - **回音**：主控端的聲音從喇叭播出後，會被另一個程式的麥克風收進去再傳回主控端，收話端無法消除。請使用耳機或有硬體回音消除的設備，或由上傳的程式處理。
 

@@ -24,13 +24,16 @@ export interface IntercomConfig {
     inputDeviceId?: string;
     outputDeviceId?: string;
     /**
-     * WHEP URL of a WebRTC stream (MediaMTX, SRS, …) to send instead of the
-     * microphone, which is then never opened: for when another program holds it
-     * and publishes its sound.
+     * Stream (MediaMTX, SRS, …) to send instead of the microphone, which is
+     * then never opened: for when another program holds it and publishes its
+     * sound. http(s):// is played over WHEP and must be Opus; srt:// and
+     * rtmp:// are decoded with ffmpeg and may be AAC.
      */
     inputStreamUrl?: string;
-    /** Bearer token for inputStreamUrl */
+    /** Bearer token for an http(s):// inputStreamUrl */
     inputStreamToken?: string;
+    /** ffmpeg for srt:// and rtmp://. Looked up in PATH if omitted. */
+    ffmpegPath?: string;
   };
 }
 
@@ -93,6 +96,14 @@ export const IPC = {
   resume: "talkback-intercom:resume",
   /** engine → main: stop finished */
   stopped: "talkback-intercom:stopped",
+  /** engine → main: [id] decode audio.inputStreamUrl */
+  decoderStart: "talkback-intercom:decoder-start",
+  /** engine → main: [id] */
+  decoderStop: "talkback-intercom:decoder-stop",
+  /** main → engine: [id, PCM bytes] */
+  decoderData: "talkback-intercom:decoder-data",
+  /** main → engine: [id, error] */
+  decoderEnd: "talkback-intercom:decoder-end",
 } as const;
 
 /** Name of the API the preload exposes on `window` of the engine page. */
@@ -106,6 +117,20 @@ export interface EngineBridge {
   onStop(handler: () => void): void;
   onResume(handler: () => void): void;
   stopped(): void;
+  /** The main process knows the URL: the engine cannot choose what is run */
+  decoderStart(id: number): void;
+  decoderStop(id: number): void;
+  onDecoderData(handler: (id: number, pcm: Uint8Array) => void): void;
+  onDecoderEnd(handler: (id: number, error: string) => void): void;
+}
+
+/** Sample rate of the decoded PCM (mono, signed 16-bit little-endian). */
+export const PCM_SAMPLE_RATE = 48000;
+
+/** Decodes audio.inputStreamUrl for the engine. */
+export interface StreamDecoder {
+  /** Returns a function that stops it; no handler is called afterwards. */
+  start(handlers: { data(pcm: Uint8Array): void; end(error: string): void }): () => void;
 }
 
 export class IntercomConfigError extends Error {
@@ -153,7 +178,7 @@ export function parseIntercomConfig(raw: unknown): IntercomConfig {
   const audioRaw = raw.audio ?? {};
   if (!isObject(audioRaw)) throw new IntercomConfigError("audio 必須是物件");
   const audio: IntercomConfig["audio"] = {};
-  for (const key of ["inputDevice", "outputDevice", "inputDeviceId", "outputDeviceId", "inputStreamUrl", "inputStreamToken"] as const) {
+  for (const key of ["inputDevice", "outputDevice", "inputDeviceId", "outputDeviceId", "inputStreamUrl", "inputStreamToken", "ffmpegPath"] as const) {
     const v = audioRaw[key];
     if (v === undefined || v === "") continue;
     if (typeof v !== "string") throw new IntercomConfigError(`audio.${key} 必須是字串`);
@@ -166,15 +191,21 @@ export function parseIntercomConfig(raw: unknown): IntercomConfig {
     } catch {
       throw new IntercomConfigError("audio.inputStreamUrl 網址格式錯誤");
     }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new IntercomConfigError("audio.inputStreamUrl 必須是 http:// 或 https:// 開頭的 WHEP 網址");
+    const whep = url.protocol === "http:" || url.protocol === "https:";
+    if (!whep && !needsDecoder(audio.inputStreamUrl)) {
+      throw new IntercomConfigError("audio.inputStreamUrl 必須是 http(s)://（WHEP）、srt:// 或 rtmp:// 開頭的網址");
     }
-    if (url.username || url.password) {
+    if (whep && (url.username || url.password)) {
       throw new IntercomConfigError("audio.inputStreamUrl 不可包含帳號密碼，請改用 audio.inputStreamToken");
     }
   }
 
   return { server, domain: domain.trim(), extension, password, iceServers, audio };
+}
+
+/** True for streams that ffmpeg has to decode; the others are played over WHEP. */
+export function needsDecoder(url: string): boolean {
+  return /^(srt|rtmp):\/\//i.test(url);
 }
 
 /** How the controller treats the TLS certificates of `server` and `audio.inputStreamUrl`. */
