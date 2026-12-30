@@ -169,7 +169,8 @@ export class CentralPhone {
     inviter.stateChange.addListener((s) => {
       if (this.session !== inviter) return;
       if (s === SessionState.Established) {
-        this.attachRemoteAudio(inviter);
+        // Receivers with a stream are heard through it, not through the call
+        if (targets.some((ext) => !this.hasStream(ext))) this.attachRemoteAudio(inviter);
         this.call = { ...this.call!, phase: "active", answeredAt: Date.now() };
         this.events.call({ ...this.call });
       } else if (s === SessionState.Terminated) {
@@ -352,6 +353,10 @@ export class CentralPhone {
     await registerer?.dispose().catch(() => undefined);
     await ua?.stop().catch(() => undefined);
     this.setState("disconnected");
+  }
+
+  private hasStream(extension: string): boolean {
+    return this.config.receivers.some((r) => r.extension === extension && r.streamUrl !== undefined);
   }
 
   private attachRemoteAudio(inviter: Inviter): void {

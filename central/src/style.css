@@ -312,7 +312,9 @@ input:focus-visible,
   grid-template-areas:
     "name check"
     "ext ext"
-    "status status";
+    "status status"
+    "stream stream";
+  align-content: start;
   gap: 0.15rem 0.5rem;
   padding: 0.85rem 0.95rem;
   background: var(--surface);
@@ -360,6 +362,17 @@ input:focus-visible,
   gap: 0.4rem;
   font-size: 0.85rem;
   margin-top: 0.35rem;
+}
+.tile-stream {
+  grid-area: stream;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.tile-stream[data-phase="playing"] {
+  color: var(--ok);
+}
+.tile-stream[data-phase="failed"] {
+  color: var(--danger);
 }
 .tile-check {
   grid-area: check;

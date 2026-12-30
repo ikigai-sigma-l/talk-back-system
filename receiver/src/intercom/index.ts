@@ -99,6 +99,7 @@ export class Intercom extends EventEmitter<{ status: [IntercomStatus] }> {
     const needsMic =
       this.options.testTone !== true &&
       this.options.requestMicrophoneAccess !== false &&
+      !this.options.config.audio.listenOnly &&
       !this.options.config.audio.inputStreamUrl;
     if (process.platform === "darwin" && needsMic) {
       const granted =

@@ -19,6 +19,12 @@ export interface IntercomConfig {
    * or not found.
    */
   audio: {
+    /**
+     * Never send any sound, only play the central's: no microphone, no input
+     * stream (inputStreamUrl is ignored). For when the central plays this
+     * receiver's sound directly from a media server.
+     */
+    listenOnly?: boolean;
     inputDevice?: string;
     outputDevice?: string;
     inputDeviceId?: string;
@@ -184,6 +190,9 @@ export function parseIntercomConfig(raw: unknown): IntercomConfig {
     if (typeof v !== "string") throw new IntercomConfigError(`audio.${key} 必須是字串`);
     audio[key] = v;
   }
+  const listenOnly = audioRaw.listenOnly ?? false;
+  if (typeof listenOnly !== "boolean") throw new IntercomConfigError("audio.listenOnly 必須是 true 或 false");
+  audio.listenOnly = listenOnly;
   if (audio.inputStreamUrl !== undefined) {
     let url: URL;
     try {

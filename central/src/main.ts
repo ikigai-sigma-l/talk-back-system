@@ -2,6 +2,7 @@ import "./style.css";
 import { ConfigError, loadConfig, type AppConfig, type Receiver } from "./config";
 import { CentralPhone, ConnectError, MAX_GROUP_SIZE, type CallInfo, type ConnectionState } from "./phone";
 import type { ReceiverStatus } from "./presence";
+import { StreamPlayer, type StreamPhase, type StreamState } from "./whep";
 
 // ------------------------------------------------------------------ helpers
 
@@ -34,6 +35,12 @@ const STATUS_LABEL: Record<ReceiverStatus, string> = {
   offline: "離線",
   idle: "可呼叫",
   busy: "通話中",
+};
+
+const STREAM_LABEL: Record<StreamPhase, string> = {
+  connecting: "聲音連線中…",
+  playing: "聲音播放中",
+  failed: "沒有聲音",
 };
 
 const CONNECTION_LABEL: Record<ConnectionState, string> = {
@@ -82,6 +89,8 @@ class App {
   private connection: ConnectionState = "disconnected";
   private timer?: number;
   private busyStarting = false;
+  /** Sound of the receivers in the current call, by extension */
+  private streams = new Map<string, { player: StreamPlayer; state: StreamState }>();
 
   // Elements of the main view
   private tiles = new Map<string, HTMLButtonElement>();
@@ -100,12 +109,14 @@ class App {
       },
       presence: (ext, s) => {
         this.status.set(ext, s);
+        this.syncStreams();
         this.renderTile(ext);
         this.renderSummary();
         this.renderActionBar();
       },
       call: (info) => {
         this.call = info;
+        this.syncStreams();
         this.renderAllTiles();
         this.renderActionBar();
         this.updateTimer();
@@ -262,6 +273,7 @@ class App {
       h("span", { class: "tile-name" }, r.name),
       h("span", { class: "tile-ext" }, r.extension),
       h("span", { class: "tile-status" }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { class: "status-text" })),
+      h("span", { class: "tile-stream", hidden: true }),
     );
   }
 
@@ -279,6 +291,12 @@ class App {
     tile.querySelector(".status-text")!.textContent = inThisCall && this.call?.phase === "active" && status === "busy"
       ? "對話中"
       : STATUS_LABEL[status];
+
+    const stream = this.streams.get(ext)?.state;
+    const line = tile.querySelector<HTMLElement>(".tile-stream")!;
+    line.hidden = !stream;
+    line.dataset.phase = stream?.phase ?? "";
+    line.textContent = stream ? STREAM_LABEL[stream.phase] + (stream.error ? `：${stream.error}` : "") : "";
   }
 
   private renderAllTiles(): void {
@@ -383,6 +401,38 @@ class App {
     }
   }
 
+  // ---------------------------------------------------------------- streams
+
+  /** Plays the streams of the receivers that are in the current call, and no others. */
+  private syncStreams(): void {
+    for (const { extension, streamUrl } of this.config.receivers) {
+      if (!streamUrl) continue;
+      const current = this.streams.get(extension);
+      const wanted = this.isListening(extension, current !== undefined);
+      if (wanted && !current) {
+        const player = new StreamPlayer(streamUrl, this.config.iceServers, (state) => {
+          this.streams.set(extension, { player, state });
+          this.renderTile(extension);
+        });
+        this.streams.set(extension, { player, state: { phase: "connecting" } });
+        player.start();
+      } else if (!wanted && current) {
+        current.player.stop();
+        this.streams.delete(extension);
+        this.renderTile(extension);
+      }
+    }
+  }
+
+  private isListening(ext: string, playing: boolean): boolean {
+    if (this.call?.phase !== "active" || !this.call.targets.includes(ext)) return false;
+    if (this.call.targets.length === 1) return true;
+    // The server answers a group call before the receivers do and skips those
+    // it cannot reach, so only their presence tells who joined.
+    const status = this.status.get(ext);
+    return status === "busy" || (status === "unknown" && playing);
+  }
+
   // ---------------------------------------------------------------- actions
 
   private toggle(ext: string): void {
@@ -428,6 +478,7 @@ class App {
     await this.phone.disconnect();
     this.selected.clear();
     this.call = null;
+    this.syncStreams();
     this.updateTimer();
     this.showLogin();
   }

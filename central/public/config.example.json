@@ -3,7 +3,7 @@
   "domain": "192.168.1.100",
   "iceServers": [],
   "receivers": [
-    { "extension": "2001", "name": "Receiver 1" },
-    { "extension": "2002", "name": "Receiver 2" }
+    { "extension": "2001", "name": "Receiver 1", "streamUrl": "/streams/audio/mic-2001/whep" },
+    { "extension": "2002", "name": "Receiver 2", "streamUrl": "/streams/audio/mic-2002/whep" }
   ]
 }

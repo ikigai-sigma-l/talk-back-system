@@ -97,6 +97,9 @@ export class AutoAnswerPhone {
     this.ua = this.createUserAgent();
     window.addEventListener("online", this.onOnline);
     this.devices.watch();
+    if (this.config.audio.listenOnly && !this.options.testTone) {
+      this.events.log("info", "只收聽模式：不開啟麥克風，也不送出聲音");
+    }
     this.setConnection("connecting");
     void this.connect();
   }
@@ -158,8 +161,8 @@ export class AutoAnswerPhone {
       // Picks the microphone itself, so the constraints SIP.js passes are unused
       sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(async () => {
         if (this.options.testTone) return this.devices.openTestTone();
-        // Answer with silence at once; sendInputTrack() swaps the stream in
-        if (config.audio.inputStreamUrl) return this.devices.openSilence();
+        // For a stream: answer with silence at once; sendInputTrack() swaps it in
+        if (config.audio.listenOnly || config.audio.inputStreamUrl) return this.devices.openSilence();
         return this.devices.openMicrophone();
       }),
       userAgentString: "talk-back-receiver",
@@ -416,8 +419,8 @@ export class AutoAnswerPhone {
   }
 
   private startInputStream(): void {
-    const { inputStreamUrl, inputStreamToken } = this.config.audio;
-    if (!inputStreamUrl || this.options.testTone) return;
+    const { listenOnly, inputStreamUrl, inputStreamToken } = this.config.audio;
+    if (listenOnly || !inputStreamUrl || this.options.testTone) return;
     const output: AudioSourceOptions = {
       log: (level, message) => this.events.log(level, message),
       onTrack: (track) => {

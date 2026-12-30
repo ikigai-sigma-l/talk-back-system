@@ -71,6 +71,7 @@ cp config.example.json config.json
 | `domain` | SIP 網域，可省略（預設為 `server` 的主機名稱） |
 | `extension` / `password` | `server/config/users.csv` 中角色為 `receiver` 的分機和密碼 |
 | `iceServers` | WebRTC ICE 伺服器，區網內通常留空 |
+| `audio.listenOnly` | `true` 時只播放主控端的聲音，不送出任何聲音（見下方「只收聽」） |
 | `audio.inputDevice` / `audio.outputDevice` | 指定麥克風或喇叭的名稱，留空就用系統預設（見下方「麥克風與喇叭」） |
 | `audio.inputDeviceId` / `audio.outputDeviceId` | 改用 Chromium 的 deviceId 指定，優先於名稱，通常不需要 |
 | `audio.inputStreamUrl` | 改用這個串流（SRT、RTMP 或 WHEP）的聲音，不開麥克風（見下方「用串流取代麥克風」） |
@@ -106,6 +107,16 @@ cp config.example.json config.json
 - 裝置在每次接聽時決定，通話中不會切換。
 - 找不到指定的裝置時會記錄警告，並改用系統預設。
 - 沒有麥克風、沒有權限，或 5 秒內無法開啟時，仍然會接通並聽得到主控端，但送出的是靜音，log 會記錄錯誤。
+
+### 只收聽
+
+主控端直接向媒體伺服器拉這台收話端的聲音時（central 的 `streamUrl`），收話端不需要再送出聲音：
+
+```json
+"audio": { "listenOnly": true }
+```
+
+這時不開麥克風、不要求麥克風權限，也不需要 ffmpeg，通話中送出的是靜音。`inputStreamUrl` 會被忽略，可以保留；改回 `false` 就恢復原本的做法。
 
 ### 用串流取代麥克風
 

@@ -5,6 +5,7 @@
   "password": "ChangeMe-Receiver-2001",
   "iceServers": [],
   "audio": {
+    "listenOnly": false,
     "inputDevice": "",
     "outputDevice": "",
     "inputStreamUrl": "",
